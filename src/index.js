@@ -487,27 +487,94 @@ async function mountVidexpulsePrompt(options = {}) {
       publishToken: cfg.publishToken
     });
 
-    if (!cfg.vapidPublicKey || !options.promptConfig) {
+    function applyPwaHeadTags(pwa) {
+      if (typeof document === 'undefined' || !pwa?.enabled) {
+        return;
+      }
+      const head = document.head || document.getElementsByTagName('head')[0];
+      if (!head) {
+        return;
+      }
+      if (pwa.manifestUrl && !head.querySelector('link[rel="manifest"]')) {
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = pwa.manifestUrl;
+        head.appendChild(link);
+      }
+      if (pwa.themeColor) {
+        let themeMeta = head.querySelector('meta[name="theme-color"]');
+        if (!themeMeta) {
+          themeMeta = document.createElement('meta');
+          themeMeta.name = 'theme-color';
+          head.appendChild(themeMeta);
+        }
+        themeMeta.content = pwa.themeColor;
+      }
+      if (!head.querySelector('meta[name="apple-mobile-web-app-capable"]')) {
+        const cap = document.createElement('meta');
+        cap.name = 'apple-mobile-web-app-capable';
+        cap.content = 'yes';
+        head.appendChild(cap);
+      }
+      if (pwa.appName && !head.querySelector('meta[name="apple-mobile-web-app-title"]')) {
+        const titleMeta = document.createElement('meta');
+        titleMeta.name = 'apple-mobile-web-app-title';
+        titleMeta.content = pwa.appName;
+        head.appendChild(titleMeta);
+      }
+      if (pwa.appleTouchIconUrl && !head.querySelector('link[rel="apple-touch-icon"]')) {
+        const iconLink = document.createElement('link');
+        iconLink.rel = 'apple-touch-icon';
+        iconLink.href = pwa.appleTouchIconUrl;
+        head.appendChild(iconLink);
+      }
+    }
+
+    async function syncPwaWithServiceWorker(pwa) {
+      if (!pwa?.enabled || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+        return;
+      }
       try {
-        const remote = await sdk.fetchSdkConfig();
-        if (remote?.pushEnabled === false || (remote?.webpushEnabled === false && !remote?.firebaseEnabled)) {
-          return null;
+        const reg = await sdk.ensureServiceWorkerRegistration();
+        const target = reg.active || reg.waiting || reg.installing;
+        if (target) {
+          target.postMessage({ type: 'VIDEXPULSE_PWA_CONFIG', pwa });
         }
-        if (remote?.vapidPublicKey) {
-          sdk.initialize({ vapidPublicKey: remote.vapidPublicKey });
-        }
-        if (remote?.preferredWebProvider) {
-          sdk.initialize({
-            preferredWebProvider: remote.preferredWebProvider,
-            firebaseWebConfig: remote.firebaseWebConfig || {}
-          });
-        }
-        if (remote?.promptConfig && !options.promptConfig) {
-          promptCfg = { ...promptCfg, ...remote.promptConfig };
+        const readyReg = await navigator.serviceWorker.ready;
+        if (readyReg?.active) {
+          readyReg.active.postMessage({ type: 'VIDEXPULSE_PWA_CONFIG', pwa });
         }
       } catch (e) {
-        // Fallback to defaults if config fetch fails
+        // Ignore SW sync errors
       }
+    }
+
+    let remote = null;
+    try {
+      remote = await sdk.fetchSdkConfig();
+    } catch (e) {
+      remote = null;
+    }
+
+    if (remote?.pwa?.enabled) {
+      applyPwaHeadTags(remote.pwa);
+      syncPwaWithServiceWorker(remote.pwa);
+    }
+
+    if (remote && (remote.pushEnabled === false || (remote.webpushEnabled === false && !remote.firebaseEnabled))) {
+      return null;
+    }
+    if (!cfg.vapidPublicKey && remote?.vapidPublicKey) {
+      sdk.initialize({ vapidPublicKey: remote.vapidPublicKey });
+    }
+    if (remote?.preferredWebProvider) {
+      sdk.initialize({
+        preferredWebProvider: remote.preferredWebProvider,
+        firebaseWebConfig: remote.firebaseWebConfig || {}
+      });
+    }
+    if (remote?.promptConfig && !options.promptConfig) {
+      promptCfg = { ...promptCfg, ...remote.promptConfig };
     }
     return sdk;
   }

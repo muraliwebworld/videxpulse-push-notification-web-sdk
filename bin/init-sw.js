@@ -11,6 +11,46 @@ const START_MARKER = '// >>> VIDEXPULSE PUSH SDK START';
 const END_MARKER = '// <<< VIDEXPULSE PUSH SDK END';
 
 const SW_SNIPPET = `${START_MARKER}
+let videxpulsePwaCacheCfg = null;
+const VIDEXPULSE_PWA_CACHE = 'videxpulse-pwa-runtime-v1';
+
+function videxpulseWildcardToRegex(pattern) {
+  const escaped = String(pattern || '').replace(/[.+?^$()|[\\]\\\\]/g, '\\\\$&').replace(/\\*/g, '.*');
+  return new RegExp('^' + escaped + '$', 'i');
+}
+
+function videxpulseIsExcluded(urlStr, patterns = []) {
+  return patterns.some((pat) => {
+    try { return videxpulseWildcardToRegex(pat).test(urlStr); } catch { return false; }
+  });
+}
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'VIDEXPULSE_PWA_CONFIG' && event.data.pwa?.cacheConfig) {
+    videxpulsePwaCacheCfg = event.data.pwa.cacheConfig;
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  if (!videxpulsePwaCacheCfg?.enabled) return;
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  const excludes = videxpulsePwaCacheCfg.excludePatterns || [];
+  if (url.pathname.startsWith('/api/') || videxpulseIsExcluded(req.url, excludes) || videxpulseIsExcluded(url.pathname, excludes)) return;
+  const fallbackUrl = videxpulsePwaCacheCfg.offlineFallbackUrl || '/';
+  event.respondWith(
+    fetch(req).then((res) => {
+      if (res && res.status === 200) {
+        const clone = res.clone();
+        caches.open(VIDEXPULSE_PWA_CACHE).then((c) => c.put(req, clone));
+      }
+      return res;
+    }).catch(() => caches.match(req).then((cached) => cached || caches.match(fallbackUrl)))
+  );
+});
+
 self.addEventListener('push', (event) => {
   const payload = event.data ? event.data.json() : {};
   const notif = payload.notification || payload;
