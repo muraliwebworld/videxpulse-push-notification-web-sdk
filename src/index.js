@@ -487,6 +487,183 @@ async function mountVidexpulsePrompt(options = {}) {
       publishToken: cfg.publishToken
     });
 
+    let deferredInstallPrompt = null;
+    let resolvedPwaConfig = null;
+    const pwaDismissKey = `videxpulse_pwa_prompt_dismissed_${cfg.appId || 'default'}`;
+
+    function isStandaloneMode() {
+      if (typeof window === 'undefined') return false;
+      return Boolean(
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        window.navigator?.standalone === true
+      );
+    }
+
+    function maybeShowPwaInstallBanner() {
+      if (
+        typeof document === 'undefined' ||
+        !deferredInstallPrompt ||
+        !resolvedPwaConfig?.enabled ||
+        resolvedPwaConfig?.customPrompt?.enabled === false ||
+        isStandaloneMode()
+      ) {
+        return;
+      }
+
+      const cp = resolvedPwaConfig.customPrompt || {};
+      const cooldownDays = Number(cp.cooldownDays || 7);
+      try {
+        const dismissedAt = Number(localStorage.getItem(pwaDismissKey) || 0);
+        if (dismissedAt && Date.now() - dismissedAt < cooldownDays * 86400000) {
+          return;
+        }
+      } catch (e) {
+        // Ignore storage errors
+      }
+
+      if (document.getElementById('videxpulse-pwa-install-banner')) {
+        return;
+      }
+
+      const banner = document.createElement('div');
+      banner.id = 'videxpulse-pwa-install-banner';
+      banner.setAttribute('role', 'dialog');
+      banner.setAttribute('aria-label', 'Install application');
+      Object.assign(banner.style, {
+        position: 'fixed',
+        bottom: '0',
+        left: '50%',
+        transform: 'translate(-50%, 110%)',
+        opacity: '0',
+        zIndex: '99999',
+        background: cp.bgColor || '#4b38b3',
+        color: cp.textColor || '#ffffff',
+        borderRadius: '10px 10px 0 0',
+        boxShadow: '0 -6px 28px rgba(15, 23, 42, 0.25)',
+        padding: '14px 20px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: '14px',
+        flexWrap: 'wrap',
+        maxWidth: 'min(580px, calc(100vw - 24px))',
+        width: 'max-content',
+        fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+        transition: 'transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease'
+      });
+
+      const msgEl = document.createElement('span');
+      msgEl.textContent = cp.text || 'Would you like to install our app?';
+      Object.assign(msgEl.style, {
+        fontSize: '14px',
+        fontWeight: '500',
+        lineHeight: '1.35',
+        color: cp.textColor || '#ffffff'
+      });
+
+      const actionsEl = document.createElement('div');
+      Object.assign(actionsEl.style, {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px'
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = cp.cancelText || 'Cancel';
+      Object.assign(cancelBtn.style, {
+        background: '#ffffff',
+        color: '#0f172a',
+        border: 'none',
+        borderRadius: '6px',
+        padding: '8px 16px',
+        fontSize: '13px',
+        fontWeight: '600',
+        cursor: 'pointer'
+      });
+
+      const installBtn = document.createElement('button');
+      installBtn.type = 'button';
+      installBtn.textContent = cp.buttonText || 'Install';
+      Object.assign(installBtn.style, {
+        background: cp.buttonBgColor || '#ffffff',
+        color: cp.buttonColor || '#0f172a',
+        border: 'none',
+        borderRadius: '6px',
+        padding: '8px 18px',
+        fontSize: '13px',
+        fontWeight: '600',
+        cursor: 'pointer'
+      });
+
+      function closeBanner(rememberDismiss = false) {
+        if (rememberDismiss) {
+          try {
+            localStorage.setItem(pwaDismissKey, String(Date.now()));
+          } catch (e) {
+            // Ignore storage errors
+          }
+        }
+        banner.style.transform = 'translate(-50%, 110%)';
+        banner.style.opacity = '0';
+        setTimeout(() => {
+          banner.remove();
+        }, 360);
+      }
+
+      cancelBtn.addEventListener('click', () => {
+        closeBanner(true);
+      });
+
+      installBtn.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) {
+          closeBanner(false);
+          return;
+        }
+        try {
+          await deferredInstallPrompt.prompt();
+          await deferredInstallPrompt.userChoice;
+        } catch (e) {
+          // Ignore prompt errors
+        } finally {
+          deferredInstallPrompt = null;
+          closeBanner(false);
+        }
+      });
+
+      actionsEl.appendChild(cancelBtn);
+      actionsEl.appendChild(installBtn);
+      banner.appendChild(msgEl);
+      banner.appendChild(actionsEl);
+      document.body.appendChild(banner);
+
+      const animateIn = () => {
+        banner.style.transform = 'translate(-50%, 0)';
+        banner.style.opacity = '1';
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => requestAnimationFrame(animateIn));
+      } else {
+        setTimeout(animateIn, 16);
+      }
+    }
+
+    if (typeof window !== 'undefined' && !window.__videxpulsePwaPromptBound) {
+      window.__videxpulsePwaPromptBound = true;
+      window.addEventListener('beforeinstallprompt', (event) => {
+        if (resolvedPwaConfig && (!resolvedPwaConfig.enabled || resolvedPwaConfig.customPrompt?.enabled === false)) {
+          return;
+        }
+        event.preventDefault();
+        deferredInstallPrompt = event;
+        maybeShowPwaInstallBanner();
+      });
+      window.addEventListener('appinstalled', () => {
+        deferredInstallPrompt = null;
+        document.getElementById('videxpulse-pwa-install-banner')?.remove();
+      });
+    }
+
     function applyPwaHeadTags(pwa) {
       if (typeof document === 'undefined' || !pwa?.enabled) {
         return;
@@ -559,6 +736,10 @@ async function mountVidexpulsePrompt(options = {}) {
     if (remote?.pwa?.enabled) {
       applyPwaHeadTags(remote.pwa);
       syncPwaWithServiceWorker(remote.pwa);
+      resolvedPwaConfig = remote.pwa;
+      maybeShowPwaInstallBanner();
+    } else if (remote?.pwa) {
+      resolvedPwaConfig = remote.pwa;
     }
 
     if (remote && (remote.pushEnabled === false || (remote.webpushEnabled === false && !remote.firebaseEnabled))) {
